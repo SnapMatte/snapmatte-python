@@ -164,7 +164,11 @@ def _build_body(image: ImageSource) -> Tuple[Optional[bytes], Optional[str]]:
         raise SnapMatteError("image dict must have 'url' or 'base64'.", 0, False)
 
     data, filename = _read_image_bytes(image)
-    return _encode_multipart(file=("image_file", filename, data))
+    mime = _sniff_mime(data)
+    ext = _MIME_EXT.get(mime, "jpg")
+    if "." not in filename:
+        filename = filename + "." + ext
+    return _encode_multipart(file=("image_file", filename, data, mime))
 
 
 def _read_image_bytes(image: ImageSource) -> Tuple[bytes, str]:
@@ -182,6 +186,27 @@ def _read_image_bytes(image: ImageSource) -> Tuple[bytes, str]:
     raise SnapMatteError("Unsupported image type.", 0, False)
 
 
+_MIME_EXT = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+
+
+def _sniff_mime(b: bytes) -> str:
+    """Detect an image mime from magic bytes, defaulting to image/jpeg."""
+    if len(b) >= 3 and b[0] == 0xFF and b[1] == 0xD8 and b[2] == 0xFF:
+        return "image/jpeg"
+    if len(b) >= 8 and b[0:4] == b"\x89PNG":
+        return "image/png"
+    if len(b) >= 12 and b[0:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    if len(b) >= 4 and b[0:4] in (b"GIF8",):
+        return "image/gif"
+    return "image/jpeg"
+
+
 def _encode_multipart(file=None, field=None) -> Tuple[bytes, str]:
     boundary = "----snapmatte" + binascii.hexlify(os.urandom(16)).decode("ascii")
     buf = bytearray()
@@ -193,13 +218,15 @@ def _encode_multipart(file=None, field=None) -> Tuple[bytes, str]:
         buf += str(value).encode("utf-8")
         buf += b"\r\n"
     if file is not None:
-        name, filename, content = file
+        # An image Content-Type is required: the server derives the upload's
+        # mime from the part, and the provider rejects a non-image mime.
+        name, filename, content, mime = file
         buf += sep
         buf += (
             'Content-Disposition: form-data; name="%s"; filename="%s"\r\n'
             % (name, filename)
         ).encode("utf-8")
-        buf += b"Content-Type: application/octet-stream\r\n\r\n"
+        buf += ("Content-Type: %s\r\n\r\n" % mime).encode("ascii")
         buf += content
         buf += b"\r\n"
     buf += ("--" + boundary + "--\r\n").encode("ascii")
